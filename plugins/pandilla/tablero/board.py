@@ -87,9 +87,9 @@ def phase_of(tool, summary, subagent_type):
             return "entregando"
         if "regresi" in s:
             return "regresion"
-        if re.search(r"e2e|playwright|fila\.sh|queue\.sh|dev5|pnpm dev|yarn dev|levantar|servidor|localhost|test:integration|integraci", s):
+        if re.search(r"e2e|playwright|fila\.sh|queue\.sh|dev5|pnpm dev|yarn dev|cargo run|levantar|servidor|localhost|test:integration|integraci", s):
             return "probando"
-        if re.search(r"tsc|typecheck|lint|biome|prettier|format|jest|vitest|test|pytest|compuerta|depcruise", s):
+        if re.search(r"tsc|typecheck|lint|biome|prettier|format|jest|vitest|test|pytest|cargo (check|fmt|clippy)|clippy|compuerta|depcruise", s):
             return "verificando"
         if re.search(r"git (log|show|diff|grep|blame|fetch)|grep|rg |buscar|leer|revisar|ver |listar", s):
             return "investigando"
