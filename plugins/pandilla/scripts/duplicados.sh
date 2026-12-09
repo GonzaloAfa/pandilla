@@ -16,8 +16,8 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 git diff --name-only --diff-filter=AM "$MB" -- \
-  ':!**/__generated__/**' ':!**/*.lock' ':!**/package-lock.json' ':!**/dist/**' ':!**/build/**' \
-  | grep -E '\.(ts|tsx|js|jsx|mjs|py|go|rb|java|kt|swift|vue|svelte)$' > "$TMP/archivos" || true
+  ':!**/__generated__/**' ':!**/*.lock' ':!**/package-lock.json' ':!**/dist/**' ':!**/build/**' ':!**/target/**' \
+  | grep -E '\.(ts|tsx|js|jsx|mjs|py|go|rb|rs|java|kt|swift|vue|svelte)$' > "$TMP/archivos" || true
 if [ ! -s "$TMP/archivos" ]; then echo "DUPLICADOS: 0 (sin archivos de código en el diff)"; exit 0; fi
 
 N=$(wc -l < "$TMP/archivos" | tr -d ' ')
@@ -44,7 +44,7 @@ git diff -U0 "$MB" -- $(cat "$TMP/archivos") > "$TMP/diff"
 PAQS=()
 while IFS= read -r p; do PAQS+=("$p"); done < "$TMP/paquetes"
 NODE_OPTIONS=--max-old-space-size=4096 npx -y jscpd@4 --silent --min-lines "$MIN" --min-tokens 50 --reporters json --output "$TMP/jscpd" \
-  --ignore "**/node_modules/**,**/__generated__/**,**/dist/**,**/build/**,**/.next/**,**/coverage/**,**/*.d.ts,**/*.min.js" \
+  --ignore "**/node_modules/**,**/__generated__/**,**/dist/**,**/build/**,**/.next/**,**/coverage/**,**/target/**,**/*.d.ts,**/*.min.js" \
   "${PAQS[@]}" > /dev/null 2>&1 || true
 
 python3 - "$TMP/jscpd/jscpd-report.json" "$TMP/diff" "$TMP/archivos" <<'EOF'
