@@ -107,7 +107,7 @@ Sigue tu formato de salida exacto.
 
 ## 5. Verificación
 
-Con todas las salidas, lanza un solo `Agent` con `subagent_type: "pandilla:verificador"` (usa Opus). Pásale el mismo encabezado, las salidas completas de los revisores y el informe anterior si es re-revisión. No filtres ni reescribas hallazgos antes del verificador: su trabajo es descartar los falsos. El verificador comprueba contra el código solo los C y W; los S pasan sin verificar (solo se unen duplicados), porque no bloquean y verificarlos era la mayor parte de su gasto.
+Con todas las salidas, lanza un solo `Agent` con `subagent_type: "pandilla:verificador"` (usa Opus). Pásale el mismo encabezado, las salidas completas de los revisores y el informe anterior si es re-revisión. No filtres ni reescribas hallazgos antes del verificador: su trabajo es descartar los falsos. El verificador comprueba contra el código los C y W, y también los S que vieron 2 o más revisores o que describen una consecuencia concreta para una persona o para el dinero (si se sostienen, suben a W). No baja a S un C o W que no refutó. El resto de los S pasa sin verificar. En una calibración con 14 hallazgos reales que el panel había dejado pasar, bajar la severidad dejaba bloqueando solo 2; con estas reglas, 7.
 
 ## 6. Informe
 
