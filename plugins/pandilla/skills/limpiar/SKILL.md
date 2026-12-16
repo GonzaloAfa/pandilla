@@ -30,8 +30,10 @@ Lo que más pesa en un worktree no es el código sino sus cachés de compilació
 
 Por eso, al worktree que queda «por revisar» el script le vacía igual las carpetas marcadas con `CACHEDIR.TAG` (Cargo lo escribe en cada `target/`; se regeneran solas) cuando:
 
-- su PR ya se cerró o su rama ya está en la base, o lleva `--dias-sin-uso` días sin tocarse;
-- ningún proceso tiene su directorio actual adentro y nadie lo tocó en las últimas `--horas`.
+- su PR ya se cerró o su rama ya está en la base, o lleva `--dias-sin-uso` días sin tocarse, y nadie lo tocó en las últimas `--horas`;
+- o, aunque su PR siga abierto, ni el worktree ni sus cachés se tocaron en las últimas `--horas-cache` (6 por defecto). El script mira la última compilación en `target/<perfil>/deps` y `.fingerprint`, porque la raíz del worktree no registra las ediciones de archivos más adentro. En justo-services, cuatro worktrees con PR abierto llegaron a 135–174 GB cada uno.
+
+En los dos casos, ningún proceso puede tener su directorio actual adentro.
 
 No toca el código, los cambios sin guardar, `node_modules` ni la rama.
 

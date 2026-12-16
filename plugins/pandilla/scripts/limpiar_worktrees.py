@@ -9,10 +9,11 @@ Lo que no cumple todo queda en el informe con su motivo, para que lo decida una 
 
 Al worktree que no se puede borrar le vacía igual las cachés de compilación (carpetas marcadas con CACHEDIR.TAG,
 como el target/ de Cargo) cuando su PR ya se cerró o su rama ya está en la base, o cuando lleva --dias-sin-uso sin
-tocarse, siempre que nadie esté corriendo adentro: se regeneran solas y son lo que más pesa. Si después de eso quedan
+tocarse, siempre que nadie esté corriendo adentro: se regeneran solas y son lo que más pesa. Aunque su PR siga
+abierto, también las vacía si ni el worktree ni sus cachés se tocaron en las últimas --horas-cache (6 por defecto). Si después de eso quedan
 menos de --min-libre-gb libres, vacía las de los worktrees menos usados hasta recuperarlos y avisa.
 
-  limpiar_worktrees.py [--repo RUTA ...] [--base main] [--horas 1] [--min-libre-gb 60] [--aplicar] [--json]
+  limpiar_worktrees.py [--repo RUTA ...] [--base main] [--horas 1] [--horas-cache 6] [--min-libre-gb 60] [--aplicar] [--json]
 
 Sin --repo revisa cada repo de ~/Documents/GitHub que tenga worktrees. Sin --aplicar no borra nada.
 """
@@ -82,6 +83,22 @@ def build_caches(path):
     return found
 
 
+def cache_touch(caches):
+    """Último build en esas cachés: Cargo escribe en target/<perfil>/deps y .fingerprint en cada compilación."""
+    times = []
+    for cache in caches:
+        times.append(os.path.getmtime(cache))
+        for entry in os.scandir(cache):
+            if not entry.is_dir():
+                continue
+            times.append(entry.stat().st_mtime)
+            for sub in ("deps", ".fingerprint", "build", "incremental"):
+                sub_path = os.path.join(entry.path, sub)
+                if os.path.isdir(sub_path):
+                    times.append(os.path.getmtime(sub_path))
+    return max(times) if times else 0
+
+
 def free_gb():
     return shutil.disk_usage(os.path.expanduser("~")).free / 1024 ** 3
 
@@ -113,7 +130,7 @@ def unique_commits(repo, path, head, base):
     return int(out) if out is not None else None
 
 
-def review(repo, base, max_idle_hours, busy, stale_days=3.0):
+def review(repo, base, max_idle_hours, busy, stale_days=3.0, cache_idle_hours=6.0):
     prs = pull_requests(repo)
     rows = []
     for wt in worktrees(repo):
@@ -139,8 +156,11 @@ def review(repo, base, max_idle_hours, busy, stale_days=3.0):
                  and not any(p == path or p.startswith(path + os.sep) for p in busy))
         is_busy = any(p == path or p.startswith(path + os.sep) for p in busy)
         row["busy"] = is_busy
-        row["purge_caches"] = (not is_busy and idle_h >= max_idle_hours
-                               and (bool(closed) or merged_locally or idle_h >= stale_days * 24))
+        # The worktree root and its git files miss edits deep in the tree, so an open PR also needs its caches idle.
+        cache_idle_h = (time.time() - max(last_touch(path), cache_touch(build_caches(path)))) / 3600
+        row["purge_caches"] = not is_busy and (
+            (idle_h >= max_idle_hours and (bool(closed) or merged_locally or idle_h >= stale_days * 24))
+            or cache_idle_h >= cache_idle_hours)
         reasons = []
         if stale and not closed and not merged_locally:
             row.update(verdict="borrar", reason=f"sin cambios ni commits propios, {idle_h / 24:.0f} días sin uso")
@@ -183,6 +203,8 @@ def main():
     parser.add_argument("--horas", type=float, default=1.0, help="horas sin tocar antes de poder borrar")
     parser.add_argument("--dias-sin-uso", type=float, default=3.0,
                         help="días sin tocar para borrar un worktree sin cambios ni commits propios, aunque no tenga PR")
+    parser.add_argument("--horas-cache", type=float, default=6.0,
+                        help="horas sin tocar el worktree ni compilar en él para vaciar sus cachés aunque su PR siga abierto")
     parser.add_argument("--min-libre-gb", type=float, default=60.0,
                         help="si quedan menos GB libres, vacía las cachés de compilación de los worktrees menos usados")
     parser.add_argument("--aplicar", action="store_true")
@@ -198,7 +220,7 @@ def main():
         if not base:
             remote_head = run(["git", "-C", repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
             base = remote_head.split("/", 1)[1] if remote_head else "main"
-        rows += review(repo, base, args.horas, busy, args.dias_sin_uso)
+        rows += review(repo, base, args.horas, busy, args.dias_sin_uso, args.horas_cache)
 
     freed = 0.0
     for row in rows:
