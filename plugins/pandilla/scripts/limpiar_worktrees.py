@@ -7,11 +7,16 @@ llevan --dias-sin-uso días sin tocarse (3 por defecto), aunque no tengan PR.
 Solo borra la carpeta del worktree (`git worktree remove`, sin --force): la rama y sus commits quedan en el repo.
 Lo que no cumple todo queda en el informe con su motivo, para que lo decida una persona.
 
-  limpiar_worktrees.py [--repo RUTA ...] [--base main] [--horas 1] [--aplicar] [--json]
+Al worktree que no se puede borrar le vacía igual las cachés de compilación (carpetas marcadas con CACHEDIR.TAG,
+como el target/ de Cargo) cuando su PR ya se cerró o su rama ya está en la base, o cuando lleva --dias-sin-uso sin
+tocarse, siempre que nadie esté corriendo adentro: se regeneran solas y son lo que más pesa. Si después de eso quedan
+menos de --min-libre-gb libres, vacía las de los worktrees menos usados hasta recuperarlos y avisa.
+
+  limpiar_worktrees.py [--repo RUTA ...] [--base main] [--horas 1] [--min-libre-gb 60] [--aplicar] [--json]
 
 Sin --repo revisa cada repo de ~/Documents/GitHub que tenga worktrees. Sin --aplicar no borra nada.
 """
-import argparse, glob, json, os, subprocess, time
+import argparse, glob, json, os, shutil, subprocess, time
 
 MERGED_STATES = ("MERGED", "CLOSED")
 
@@ -65,6 +70,33 @@ def size_gb(path):
     return round(int(out.split()[0]) / 1024 / 1024, 1) if out else None
 
 
+def build_caches(path):
+    """Carpetas de caché de compilación del worktree: las que traen CACHEDIR.TAG (Cargo lo escribe en cada target/)."""
+    found = []
+    for root, dirs, files in os.walk(path):
+        if "CACHEDIR.TAG" in files:
+            found.append(root)
+            dirs[:] = []
+            continue
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules")]
+    return found
+
+
+def free_gb():
+    return shutil.disk_usage(os.path.expanduser("~")).free / 1024 ** 3
+
+
+def purge_caches(row, apply):
+    """Vacía las cachés de compilación del worktree; deja en la fila cuántos GB ocupaban."""
+    caches = build_caches(row["path"])
+    gb = sum(size_gb(c) or 0 for c in caches)
+    row["caches_gb"] = round(gb, 1)
+    if apply:
+        for cache in caches:
+            shutil.rmtree(cache, ignore_errors=True)
+    return gb
+
+
 def is_ancestor(repo, commit, of):
     return subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", commit, of],
                           capture_output=True).returncode == 0
@@ -105,6 +137,10 @@ def review(repo, base, max_idle_hours, busy, stale_days=3.0):
         unique = unique_commits(repo, path, head, base)
         stale = (not open_prs and not dirty and unique == 0 and idle_h >= stale_days * 24
                  and not any(p == path or p.startswith(path + os.sep) for p in busy))
+        is_busy = any(p == path or p.startswith(path + os.sep) for p in busy)
+        row["busy"] = is_busy
+        row["purge_caches"] = (not is_busy and idle_h >= max_idle_hours
+                               and (bool(closed) or merged_locally or idle_h >= stale_days * 24))
         reasons = []
         if stale and not closed and not merged_locally:
             row.update(verdict="borrar", reason=f"sin cambios ni commits propios, {idle_h / 24:.0f} días sin uso")
@@ -118,7 +154,7 @@ def review(repo, base, max_idle_hours, busy, stale_days=3.0):
             reasons.append(f"cambios sin guardar ({len(dirty.splitlines())} archivos)")
         if closed and not covered and not merged_locally:
             reasons.append("tiene commits que no están en el PR")
-        if any(p == path or p.startswith(path + os.sep) for p in busy):
+        if is_busy:
             reasons.append("hay procesos corriendo adentro")
         if idle_h < max_idle_hours:
             reasons.append(f"se tocó hace {idle_h:.1f} h")
@@ -147,6 +183,8 @@ def main():
     parser.add_argument("--horas", type=float, default=1.0, help="horas sin tocar antes de poder borrar")
     parser.add_argument("--dias-sin-uso", type=float, default=3.0,
                         help="días sin tocar para borrar un worktree sin cambios ni commits propios, aunque no tenga PR")
+    parser.add_argument("--min-libre-gb", type=float, default=60.0,
+                        help="si quedan menos GB libres, vacía las cachés de compilación de los worktrees menos usados")
     parser.add_argument("--aplicar", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -181,17 +219,45 @@ def main():
         for repo in args.repo or discover():
             run(["git", "-C", repo, "worktree", "prune"])
 
+    purged = 0.0
+    for row in rows:
+        if row["verdict"] == "revisar" and row.get("purge_caches"):
+            purged += purge_caches(row, args.aplicar)
+
+    low_disk = None
+    if free_gb() < args.min_libre_gb:
+        low_disk = round(free_gb(), 1)
+        idle_first = sorted((r for r in rows if r["verdict"] == "revisar" and not r.get("busy")
+                             and "caches_gb" not in r and r.get("idle_h", 0) >= args.horas),
+                            key=lambda r: -r["idle_h"])
+        for row in idle_first:
+            if args.aplicar and free_gb() >= args.min_libre_gb:
+                break
+            purged += purge_caches(row, args.aplicar)
+            row["low_disk"] = True
+        if args.aplicar:
+            run(["osascript", "-e", f'display notification "Quedaban {low_disk:.0f} GB libres; ahora hay '
+                 f'{free_gb():.0f} GB. Revisa ~/.claude/pandilla/limpieza.log" with title "pandilla: disco bajo"'])
+
     if args.json:
-        print(json.dumps({"rows": rows, "freed_gb": round(freed, 1)}, ensure_ascii=False, indent=2))
+        print(json.dumps({"rows": rows, "freed_gb": round(freed, 1), "caches_gb": round(purged, 1),
+                          "low_disk_gb": low_disk, "free_gb": round(free_gb(), 1)}, ensure_ascii=False, indent=2))
         return
     order = {"borrado": 0, "borrar": 1, "huérfano": 2, "revisar": 3}
     for row in sorted(rows, key=lambda r: (order[r["verdict"]], r["repo"], r["branch"])):
         size = f" · {row['gb']} GB" if row.get("gb") else ""
-        print(f"[{row['verdict']}] {row['repo']} · {row['branch']}{size} — {row.get('reason', '')}")
+        caches = ""
+        if row.get("caches_gb"):
+            verb_c = "vaciadas" if args.aplicar else "se pueden vaciar"
+            caches = f" [cachés {verb_c}: {row['caches_gb']} GB{' por disco bajo' if row.get('low_disk') else ''}]"
+        print(f"[{row['verdict']}] {row['repo']} · {row['branch']}{size} — {row.get('reason', '')}{caches}")
     count = sum(1 for r in rows if r["verdict"] in ("borrar", "borrado"))
     total = sum(r.get("gb") or 0 for r in rows if r["verdict"] in ("borrar", "borrado"))
     verb = "Borrados" if args.aplicar else "Se pueden borrar"
     print(f"\n{verb}: {count} worktrees, {total:.1f} GB. Por revisar: {sum(1 for r in rows if r['verdict'] == 'revisar')}.")
+    verb_c = "Cachés de compilación vaciadas" if args.aplicar else "Cachés de compilación que se pueden vaciar"
+    print(f"{verb_c}: {purged:.1f} GB. Libre en disco: {free_gb():.0f} GB"
+          + (f" (había {low_disk:.0f} GB, bajo el mínimo de {args.min_libre_gb:.0f})." if low_disk is not None else "."))
 
 
 if __name__ == "__main__":
